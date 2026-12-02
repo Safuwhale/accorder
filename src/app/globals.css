@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+/* Accorder colour tokens. Light is "paper", dark is "night reading". */
+:root {
+  --paper: #fbf7f0;
+  --paper-raised: #ffffff;
+  --ink: #1f1a17;
+  --ink-soft: #6b625a;
+  --line: #e7dfd2;
+  --accent: #1e4d45;
+  --accent-ink: #ffffff;
+  --accent-soft: #e3eeeb;
+  --highlight: #f4d35e;
+  --danger: #a3352b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #15120f;
+    --paper-raised: #1e1a16;
+    --ink: #eee7db;
+    --ink-soft: #a69c8f;
+    --line: #2f2923;
+    --accent: #7cc0b2;
+    --accent-ink: #10201d;
+    --accent-soft: #1c2c29;
+    --highlight: #b8962a;
+    --danger: #e0786d;
+  }
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-raised: var(--paper-raised);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-highlight: var(--highlight);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-fraunces);
+  --font-reading: var(--font-literata);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-inter), system-ui, sans-serif;
+}
+
+.highlighter {
+  background: linear-gradient(transparent 55%, var(--highlight) 55%);
+  padding: 0 0.1em;
+}
