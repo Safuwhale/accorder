@@ -9,6 +9,16 @@ const PROTECTED = ["/library", "/read"];
 export async function updateSession(request: NextRequest) {
   let response = NextResponse.next({ request });
 
+  // Without these, every page would crash with a bare "Internal Server Error".
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) {
+    return new NextResponse(
+      "Accorder isn't connected to Supabase on this deployment. In Vercel, open Settings > Environment Variables, " +
+        "make sure NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY are enabled for this environment " +
+        "(Production and Preview), then redeploy.",
+      { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } },
+    );
+  }
+
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
