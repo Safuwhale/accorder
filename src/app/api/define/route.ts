@@ -56,7 +56,10 @@ async function lookUp(word: string): Promise<Definition | null> {
       signal: AbortSignal.timeout(6000),
       next: { revalidate: 60 * 60 * 24 * 7 },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status !== 404) console.error(`[dictionary] ${res.status} for "${word}"`);
+      return null;
+    }
     const entries = (await res.json()) as DictEntry[];
     if (!Array.isArray(entries) || !entries.length) return null;
 
@@ -79,7 +82,8 @@ async function lookUp(word: string): Promise<Definition | null> {
       })),
       source: "dictionary",
     };
-  } catch {
+  } catch (err) {
+    console.error("[dictionary] lookup failed:", err);
     return null;
   }
 }

@@ -4,7 +4,14 @@ import "server-only";
 
 const BASE = process.env.GEMINI_API_BASE || "https://generativelanguage.googleapis.com/v1beta";
 // gemini-2.5-flash has free Google Search grounding (500 requests a day on the free tier).
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+// If a model is unavailable or over its limit, the next one is tried.
+const MODELS = [
+  ...new Set(
+    [process.env.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash"].filter(
+      (m): m is string => Boolean(m && m.trim()),
+    ),
+  ),
+];
 
 export class AiError extends Error {
   constructor(
@@ -20,52 +27,122 @@ export type Source = { title: string; url: string };
 type GeminiResponse = {
   candidates?: {
     content?: { parts?: { text?: string }[] };
+    finishReason?: string;
     groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[] };
   }[];
+  promptFeedback?: { blockReason?: string };
   error?: { code?: number; message?: string; status?: string };
 };
 
-export async function askGemini(prompt: string, opts: { search?: boolean; json?: boolean } = {}) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new AiError("The AI isn't set up yet. Add GEMINI_API_KEY in Vercel.", 503);
+// Keys pasted with spaces or quotes around them are a common mistake.
+function readKey() {
+  return (process.env.GEMINI_API_KEY ?? "").trim().replace(/^["']|["']$/g, "").trim();
+}
 
-  const body: Record<string, unknown> = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.2,
-      // Structured output can't be combined with search, so we only ask for JSON mode without it.
-      ...(opts.json && !opts.search ? { responseMimeType: "application/json" } : {}),
-    },
-  };
-  if (opts.search) body.tools = [{ google_search: {} }];
+type Attempt = { ok: true; data: GeminiResponse } | { ok: false; status: number; message: string; code: string };
 
+async function call(model: string, body: unknown, key: string): Promise<Attempt> {
   let res: Response;
   try {
-    res = await fetch(`${BASE}/models/${MODEL}:generateContent`, {
+    res = await fetch(`${BASE}/models/${model}:generateContent`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(45_000),
     });
-  } catch {
-    throw new AiError("Couldn't reach the AI. Please try again.");
+  } catch (err) {
+    return { ok: false, status: 0, code: "NETWORK", message: err instanceof Error ? err.message : "network error" };
   }
-
   const data = (await res.json().catch(() => ({}))) as GeminiResponse;
-  if (!res.ok) {
-    if (res.status === 429) throw new AiError("The free AI limit was reached for now. Please try again in a minute.", 429);
-    throw new AiError("The AI couldn't answer that. Please try again.");
-  }
+  if (res.ok) return { ok: true, data };
+  return {
+    ok: false,
+    status: res.status,
+    code: data.error?.status ?? "",
+    message: data.error?.message ?? res.statusText ?? "unknown error",
+  };
+}
 
+// Turns Google's error into a message the reader can act on, keeping Google's own words.
+function explain(a: Extract<Attempt, { ok: false }>): AiError {
+  const m = a.message.toLowerCase();
+  if (a.status === 0) return new AiError("Couldn't reach the AI. Please check your connection and try again.");
+  if (m.includes("api key not valid") || m.includes("api_key_invalid") || a.code === "UNAUTHENTICATED")
+    return new AiError(
+      "Google says the Gemini key isn't valid. Copy it again from aistudio.google.com/apikey into GEMINI_API_KEY in Vercel, then redeploy.",
+      502,
+    );
+  if (m.includes("location is not supported") || m.includes("region"))
+    return new AiError(`Google won't serve this request from the server's region: ${a.message}`, 502);
+  if (a.status === 403 || a.code === "PERMISSION_DENIED")
+    return new AiError(`Google refused the Gemini key (permission denied): ${a.message}`, 502);
+  if (a.status === 429)
+    return new AiError(`The free AI limit was reached for now. Please try again later. (${a.message})`, 429);
+  return new AiError(`The AI returned an error (${a.status} ${a.code}): ${a.message}`, 502);
+}
+
+export async function askGemini(prompt: string, opts: { search?: boolean; json?: boolean } = {}) {
+  const key = readKey();
+  if (!key) throw new AiError("The AI isn't set up yet. Add GEMINI_API_KEY in Vercel, then redeploy.", 503);
+
+  const makeBody = (search: boolean) => ({
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      // Structured output can't be combined with search, so we only ask for JSON mode without it.
+      ...(opts.json && !search ? { responseMimeType: "application/json" } : {}),
+    },
+    ...(search ? { tools: [{ google_search: {} }] } : {}),
+  });
+
+  let lastError: Extract<Attempt, { ok: false }> | null = null;
+  for (const model of MODELS) {
+    let search = Boolean(opts.search);
+    let attempt = await call(model, makeBody(search), key);
+
+    // If search isn't allowed (or its quota is used up), answer without it rather than failing.
+    if (!attempt.ok && search && (attempt.status === 400 || attempt.status === 429 || attempt.status === 403)) {
+      const retry = await call(model, makeBody(false), key);
+      if (retry.ok) {
+        search = false;
+        attempt = retry;
+      }
+    }
+
+    if (attempt.ok) {
+      console.log(`[ai] answered by ${model}${search ? " with search" : ""}`);
+      return readAnswer(attempt.data);
+    }
+
+    console.error(`[ai] ${model} failed: ${attempt.status} ${attempt.code} ${attempt.message}`);
+    lastError = attempt;
+    const m = attempt.message.toLowerCase();
+    const keyProblem =
+      m.includes("api key") || attempt.code === "UNAUTHENTICATED" || attempt.code === "PERMISSION_DENIED";
+    // A bad key fails the same way on every model, so stop. Otherwise try the next model.
+    if (keyProblem || attempt.status === 0) break;
+  }
+  throw explain(lastError!);
+}
+
+function readAnswer(data: GeminiResponse) {
   const candidate = data.candidates?.[0];
   const text = candidate?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+  if (!text.trim()) {
+    const why = data.promptFeedback?.blockReason || candidate?.finishReason || "no answer";
+    throw new AiError(`The AI didn't give an answer for that text (${why}). Try selecting a different passage.`);
+  }
   const seen = new Set<string>();
   const sources: Source[] = [];
   for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
     const url = chunk.web?.uri;
     if (!url || seen.has(url)) continue;
     seen.add(url);
-    sources.push({ url, title: chunk.web?.title || new URL(url).hostname });
+    try {
+      sources.push({ url, title: chunk.web?.title || new URL(url).hostname });
+    } catch {
+      // Skip malformed links.
+    }
   }
   return { text, sources };
 }
