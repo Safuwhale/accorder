@@ -171,6 +171,10 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       while (a < b && /\s/.test(pageText[a])) a++;
       while (b > a && /\s/.test(pageText[b - 1])) b--;
       if (b <= a) return;
+      // Snap to whole words, so a selection never starts or ends mid-word.
+      const inWord = (c: string | undefined) => !!c && /[\p{L}\p{N}'’]/u.test(c);
+      while (a > 0 && inWord(pageText[a - 1]) && inWord(pageText[a])) a--;
+      while (b < pageText.length && inWord(pageText[b - 1]) && inWord(pageText[b])) b++;
       setSelection({ start: a, end: b, text: pageText.slice(a, b).replace(/\n\n/g, " ") });
     }
     function onChange() {
