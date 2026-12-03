@@ -7,8 +7,8 @@ and get context without leaving the page.
 - Step 1: sign up and log in, upload PDFs, and keep them in your own library on any device.
 - Step 2: a focused reader with chapters, page navigation, text size, fonts, light, sepia
   and dark themes, saved reading position, and colour highlights.
-
-Word meanings, fact checks and context come next.
+- Step 3: tap any word for its meaning, highlight a passage to fact-check it (with an
+  accuracy score and sources), or ask for an explanation of its context.
 
 ## Put it online (about 15 minutes, all free)
 
@@ -35,10 +35,23 @@ book storage) and **Vercel** (hosting).
 3. Open **Environment Variables** and add these two:
    - `NEXT_PUBLIC_SUPABASE_URL`: the Project URL from Supabase
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: the Publishable key from Supabase
+
+   Make sure each one is enabled for both **Production** and **Preview**.
 4. Click **Deploy**. After a minute or two you get a web address like
    `accorder-xyz.vercel.app`.
 
-### 3. Tell Supabase your web address
+### 3. Turn on the AI tools (free)
+
+1. Go to [aistudio.google.com/apikey](https://aistudio.google.com/apikey), sign in with Google,
+   and click **Create API key**.
+2. In Vercel, open **Settings → Environment Variables** and add `GEMINI_API_KEY` with that key.
+   Tick **Production** and **Preview**, then redeploy.
+
+Word meanings use the free [Free Dictionary API](https://dictionaryapi.dev) first and only ask
+the AI for words it doesn't know. Fact checks use Gemini with Google Search, which is free for
+up to 500 checks a day.
+
+### 4. Tell Supabase your web address
 
 In Supabase, open **Authentication → URL Configuration**. Set **Site URL** to your
 Vercel address (for example `https://accorder-xyz.vercel.app`), and under
@@ -58,4 +71,5 @@ cp .env.example .env.local   # then fill in the two values
 npm run dev                  # http://localhost:3000
 ```
 
-Tech: Next.js (App Router), Tailwind CSS, Supabase (Auth, Postgres, Storage).
+Tech: Next.js (App Router), Tailwind CSS, Supabase (Auth, Postgres, Storage), PDF.js,
+Google Gemini, and the Free Dictionary API.

@@ -16,6 +16,8 @@ import { TEXT_SIZES, useReaderSettings } from "./useReaderSettings";
 import { ContentsPanel, HighlightsPanel, SettingsPanel, Sheet } from "./Panels";
 import { SelectionBar, type PendingSelection } from "./SelectionBar";
 import { PageImage } from "./PageImage";
+import { InsightSheet, type InsightRequest } from "./InsightSheet";
+import { isShort } from "./SelectionBar";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -42,6 +44,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   const [chromeVisible, setChromeVisible] = useState(true);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [insight, setInsight] = useState<InsightRequest | null>(null);
 
   const textRef = useRef<HTMLDivElement>(null);
   const loading = useRef(new Set<number>());
@@ -122,13 +125,13 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || panel) return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || panel || insight) return;
       if (e.key === "ArrowRight") goTo(page + 1);
       if (e.key === "ArrowLeft") goTo(page - 1);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goTo, page, panel]);
+  }, [goTo, page, panel, insight]);
 
   // ---- Hide the top and bottom bars while scrolling down, like a reading app ----
   useEffect(() => {
@@ -241,6 +244,35 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
     }
   }
 
+  // ---- Meanings, fact checks and context ----
+  function around(start: number, end: number, reach: number) {
+    return pageText.slice(Math.max(0, start - reach), Math.min(pageText.length, end + reach)).replace(/\n\n/g, " ");
+  }
+
+  function sentenceAt(start: number, end: number) {
+    let a = start;
+    let b = end;
+    while (a > 0 && !/[.!?]\s|\n\n/.test(pageText.slice(a - 2, a))) a--;
+    while (b < pageText.length && !/[.!?]/.test(pageText[b - 1] ?? "")) b++;
+    return pageText.slice(a, b).replace(/\n\n/g, " ").trim().slice(0, 600);
+  }
+
+  function openInsight(kind: InsightRequest["kind"], sel: { start: number; end: number; text: string }) {
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    if (kind === "define") setInsight({ kind, word: sel.text, sentence: sentenceAt(sel.start, sel.end) });
+    else setInsight({ kind, text: sel.text, surrounding: around(sel.start, sel.end, 700) });
+  }
+
+  // Tapping a single word (without selecting) shows its meaning.
+  function onTextClick(e: React.MouseEvent) {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    if ((e.target as HTMLElement).closest("mark")) return;
+    const hit = wordAtPoint(e.clientX, e.clientY);
+    if (hit) openInsight("define", hit);
+  }
+
   async function copy(text: string) {
     window.getSelection()?.removeAllRanges();
     setSelection(null);
@@ -329,6 +361,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
             ) : (
               <div
                 ref={textRef}
+                onClick={onTextClick}
                 className={`reader-text ${settings.font === "serif" ? "font-reading" : "font-sans"}`}
                 style={{ fontSize, lineHeight: 1.75 }}
               >
@@ -400,12 +433,15 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
           onColor={addHighlight}
           onCopy={() => copy(selection.text)}
           onRemove={selection.highlight ? () => removeHighlight(selection.highlight!) : undefined}
+          onInsight={(kind) => openInsight(kind, selection)}
           onClose={() => {
             window.getSelection()?.removeAllRanges();
             setSelection(null);
           }}
         />
       )}
+
+      <InsightSheet request={insight} bookTitle={book.title} onClose={() => setInsight(null)} />
 
       {notice && (
         <div className="fixed inset-x-0 top-20 z-50 flex justify-center px-4" role="status">
@@ -503,6 +539,41 @@ function offsetAt(node: Node, offset: number, edge: "start" | "end"): number | n
     if (last) return Number(last.dataset.s) + (last.textContent?.length ?? 0);
   }
   return null;
+}
+
+// Finds the word under a tap, as a character range on the page.
+function wordAtPoint(x: number, y: number): { start: number; end: number; text: string } | null {
+  type CaretDoc = Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  const d = document as CaretDoc;
+  let node: Node | null = null;
+  let offset = 0;
+  if (d.caretPositionFromPoint) {
+    const pos = d.caretPositionFromPoint(x, y);
+    if (pos) ({ offsetNode: node, offset } = pos);
+  } else if (d.caretRangeFromPoint) {
+    const r = d.caretRangeFromPoint(x, y);
+    if (r) ({ startContainer: node, startOffset: offset } = r);
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+  const holder = node.parentElement?.closest<HTMLElement>("[data-s]");
+  const text = node.textContent ?? "";
+  if (!holder) return null;
+  const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}'’-]/u.test(c);
+  let a = offset;
+  let b = offset;
+  while (a > 0 && isWordChar(text[a - 1])) a--;
+  while (b < text.length && isWordChar(text[b])) b++;
+  // Trim apostrophes and dashes from the ends.
+  while (a < b && /['’-]/.test(text[a])) a++;
+  while (b > a && /['’-]/.test(text[b - 1])) b--;
+  if (b <= a) return null;
+  const word = text.slice(a, b);
+  if (!isShort(word) || !/\p{L}/u.test(word)) return null;
+  const base = Number(holder.dataset.s);
+  return { start: base + a, end: base + b, text: word };
 }
 
 function PageSkeleton() {
