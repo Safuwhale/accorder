@@ -1,0 +1,517 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { createClient } from "@/lib/supabase/client";
+import { openPdf, readChapters, readPage, type Chapter } from "@/lib/pdf";
+import {
+  PARA_SEP,
+  paragraphStarts,
+  segmentParagraph,
+  type Highlight,
+  type HighlightColor,
+} from "@/lib/highlights";
+import { TEXT_SIZES, useReaderSettings } from "./useReaderSettings";
+import { ContentsPanel, HighlightsPanel, SettingsPanel, Sheet } from "./Panels";
+import { SelectionBar, type PendingSelection } from "./SelectionBar";
+import { PageImage } from "./PageImage";
+import { Icon } from "./Icon";
+
+type Props = {
+  book: { id: string; title: string; last_page: number };
+  url: string;
+  initialHighlights: Highlight[];
+};
+
+type Panel = null | "contents" | "settings" | "highlights";
+
+export function ReaderClient({ book, url, initialHighlights }: Props) {
+  const supabase = useMemo(() => createClient(), []);
+  const [settings, updateSettings] = useReaderSettings();
+
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [numPages, setNumPages] = useState(0);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [page, setPage] = useState(Math.max(1, book.last_page || 1));
+  const [pages, setPages] = useState<Record<number, string[]>>({});
+  const [highlights, setHighlights] = useState<Highlight[]>(initialHighlights);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [selection, setSelection] = useState<PendingSelection | null>(null);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const textRef = useRef<HTMLDivElement>(null);
+  const loading = useRef(new Set<number>());
+
+  // ---- Open the PDF ----
+  useEffect(() => {
+    let cancelled = false;
+    const pdf = openPdf(url);
+    pdf.doc
+      .then(async (d) => {
+        if (cancelled) return;
+        setDoc(d);
+        setNumPages(d.numPages);
+        setPage((p) => Math.min(p, d.numPages));
+        setChapters(await readChapters(d));
+      })
+      .catch(() => !cancelled && setLoadError(true));
+    return () => {
+      cancelled = true;
+      pdf.close();
+    };
+  }, [url]);
+
+  // ---- Read page text (current page, plus the next one ahead of time) ----
+  const ensurePage = useCallback(
+    (n: number) => {
+      if (!doc || n < 1 || n > doc.numPages || loading.current.has(n)) return;
+      loading.current.add(n);
+      readPage(doc, n)
+        .then((paras) => setPages((prev) => ({ ...prev, [n]: paras })))
+        .catch(() => setPages((prev) => ({ ...prev, [n]: [] })));
+    },
+    [doc],
+  );
+
+  useEffect(() => {
+    ensurePage(page);
+    ensurePage(page + 1);
+  }, [page, ensurePage]);
+
+  // ---- Remember where the reader stopped ----
+  useEffect(() => {
+    if (!numPages) return;
+    const t = setTimeout(() => {
+      supabase.from("books").update({ last_page: page }).eq("id", book.id).then(() => {});
+    }, 800);
+    return () => clearTimeout(t);
+  }, [page, numPages, book.id, supabase]);
+
+  const goTo = useCallback(
+    (n: number, scrollTo?: string) => {
+      const target = Math.min(Math.max(1, n), numPages || 1);
+      setSelection(null);
+      window.getSelection()?.removeAllRanges();
+      setPage(target);
+      setChromeVisible(true);
+      if (scrollTo) setFlashId(scrollTo);
+      else window.scrollTo({ top: 0 });
+    },
+    [numPages],
+  );
+
+  // Scroll to a highlight picked from the list, once its page is on screen.
+  useEffect(() => {
+    if (!flashId || !pages[page]) return;
+    const el = document.querySelector(`[data-hid="${flashId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("hl-flash");
+    const t = setTimeout(() => {
+      el.classList.remove("hl-flash");
+      setFlashId(null);
+    }, 1300);
+    return () => clearTimeout(t);
+  }, [flashId, pages, page]);
+
+  // ---- Keyboard: left and right arrows turn pages ----
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || panel) return;
+      if (e.key === "ArrowRight") goTo(page + 1);
+      if (e.key === "ArrowLeft") goTo(page - 1);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [goTo, page, panel]);
+
+  // ---- Hide the top and bottom bars while scrolling down, like a reading app ----
+  useEffect(() => {
+    let last = window.scrollY;
+    function onScroll() {
+      const y = window.scrollY;
+      if (Math.abs(y - last) < 8) return;
+      const nearEnd = window.innerHeight + y >= document.body.scrollHeight - 40;
+      setChromeVisible(y < last || y < 60 || nearEnd);
+      last = y;
+    }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // ---- Text selection → highlight bar ----
+  const paragraphs = pages[page];
+  const pageText = useMemo(() => (paragraphs ?? []).join(PARA_SEP), [paragraphs]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function read() {
+      const sel = window.getSelection();
+      const root = textRef.current;
+      if (!sel || sel.isCollapsed || !sel.rangeCount || !root) {
+        setSelection((s) => (s?.highlight ? s : null));
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+      const start = offsetAt(range.startContainer, range.startOffset, "start");
+      const end = offsetAt(range.endContainer, range.endOffset, "end");
+      if (start == null || end == null || end <= start) return;
+      // Trim spaces and paragraph breaks from the edges.
+      let a = start;
+      let b = end;
+      while (a < b && /\s/.test(pageText[a])) a++;
+      while (b > a && /\s/.test(pageText[b - 1])) b--;
+      if (b <= a) return;
+      setSelection({ start: a, end: b, text: pageText.slice(a, b).replace(/\n\n/g, " ") });
+    }
+    function onChange() {
+      clearTimeout(timer);
+      timer = setTimeout(read, 250);
+    }
+    document.addEventListener("selectionchange", onChange);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("selectionchange", onChange);
+    };
+  }, [pageText]);
+
+  async function addHighlight(color: HighlightColor) {
+    if (!selection) return;
+    const sel = selection;
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+
+    if (sel.highlight) {
+      // Change the colour of an existing highlight.
+      const prev = highlights;
+      setHighlights((hs) => hs.map((h) => (h.id === sel.highlight!.id ? { ...h, color } : h)));
+      const { error } = await supabase.from("highlights").update({ color }).eq("id", sel.highlight.id);
+      if (error) {
+        setHighlights(prev);
+        flash("Couldn't change that highlight. Please try again.");
+      }
+      return;
+    }
+
+    const temp: Highlight = {
+      id: `temp-${crypto.randomUUID()}`,
+      book_id: book.id,
+      page,
+      start_offset: sel.start,
+      end_offset: sel.end,
+      text: sel.text,
+      color,
+      created_at: new Date().toISOString(),
+    };
+    setHighlights((hs) => [...hs, temp]);
+    const { data, error } = await supabase
+      .from("highlights")
+      .insert({
+        book_id: book.id,
+        page,
+        start_offset: sel.start,
+        end_offset: sel.end,
+        text: sel.text,
+        color,
+      })
+      .select()
+      .single();
+    if (error || !data) {
+      setHighlights((hs) => hs.filter((h) => h.id !== temp.id));
+      flash("Couldn't save that highlight. Please try again.");
+      return;
+    }
+    setHighlights((hs) => hs.map((h) => (h.id === temp.id ? (data as Highlight) : h)));
+  }
+
+  async function removeHighlight(h: Highlight) {
+    setSelection(null);
+    const prev = highlights;
+    setHighlights((hs) => hs.filter((x) => x.id !== h.id));
+    const { error } = await supabase.from("highlights").delete().eq("id", h.id);
+    if (error) {
+      setHighlights(prev);
+      flash("Couldn't remove that highlight. Please try again.");
+    }
+  }
+
+  async function copy(text: string) {
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("Copied");
+    } catch {
+      flash("Couldn't copy on this device.");
+    }
+  }
+
+  function flash(message: string) {
+    setNotice(message);
+    setTimeout(() => setNotice(null), 2200);
+  }
+
+  // ---- What to show ----
+  const pageHighlights = highlights.filter((h) => h.page === page);
+  const currentChapter = [...chapters].reverse().find((c) => c.page <= page);
+  const fontSize = TEXT_SIZES[settings.size] ?? 20;
+  const progress = numPages ? (page / numPages) * 100 : 0;
+
+  return (
+    <div
+      className="reader min-h-dvh bg-paper text-ink"
+      data-theme={settings.theme}
+      style={{ colorScheme: settings.theme === "dark" ? "dark" : settings.theme === "auto" ? "light dark" : "light" }}
+    >
+      {/* Top bar */}
+      <header
+        className={`fixed inset-x-0 top-0 z-30 border-b border-line bg-paper/95 backdrop-blur transition-transform duration-200 ${
+          chromeVisible ? "" : "-translate-y-full"
+        }`}
+      >
+        <div className="mx-auto flex h-14 max-w-3xl items-center gap-1 px-2 sm:px-4">
+          <Link href="/library" className="icon-btn" aria-label="Back to library">
+            <Icon name="back" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => setPanel("contents")}
+            className="mx-1 flex min-w-0 flex-1 flex-col items-center rounded-lg px-2 py-1 hover:bg-paper-raised"
+          >
+            <span className="w-full truncate text-center text-sm font-semibold">{book.title}</span>
+            <span className="flex items-center gap-1 text-xs text-ink-soft">
+              <span className="max-w-[14rem] truncate">
+                {currentChapter ? currentChapter.title : numPages ? `Page ${page} of ${numPages}` : "Opening…"}
+              </span>
+              <Icon name="chevron-down" size={12} />
+            </span>
+          </button>
+          <button type="button" className="icon-btn" onClick={() => setPanel("highlights")} aria-label="Your highlights">
+            <Icon name="highlighter" />
+          </button>
+          <button type="button" className="icon-btn" onClick={() => setPanel("settings")} aria-label="Reading settings">
+            <span className="font-display text-lg leading-none font-semibold">Aa</span>
+          </button>
+        </div>
+        <div className="h-0.5 bg-line">
+          <div className="h-full bg-accent transition-[width]" style={{ width: `${progress}%` }} />
+        </div>
+      </header>
+
+      {/* The page */}
+      <main className="mx-auto max-w-[40rem] px-5 pt-24 pb-40 sm:px-8">
+        {loadError ? (
+          <p className="mt-16 text-center text-ink-soft">
+            This book couldn&apos;t be opened. Please go back and try again.
+          </p>
+        ) : !paragraphs ? (
+          <PageSkeleton />
+        ) : (
+          <>
+            <p className="mb-6 text-xs font-semibold tracking-[0.18em] text-ink-soft uppercase">
+              Page {page}
+              {currentChapter && currentChapter.page === page ? ` · ${currentChapter.title}` : ""}
+            </p>
+            {paragraphs.length === 0 && doc ? (
+              <div>
+                <p className="mb-4 text-sm text-ink-soft">
+                  This page has no text to select. It may be a picture or a scanned page, so it&apos;s shown as
+                  it appears in the PDF.
+                </p>
+                <PageImage doc={doc} page={page} />
+              </div>
+            ) : (
+              <div
+                ref={textRef}
+                className={`reader-text ${settings.font === "serif" ? "font-reading" : "font-sans"}`}
+                style={{ fontSize, lineHeight: 1.75 }}
+              >
+                <PageText
+                  paragraphs={paragraphs}
+                  highlights={pageHighlights}
+                  onHighlightTap={(h) => {
+                    if (window.getSelection()?.isCollapsed !== false)
+                      setSelection({ start: h.start_offset, end: h.end_offset, text: h.text, highlight: h });
+                  }}
+                />
+              </div>
+            )}
+
+            {page < numPages ? (
+              <button
+                type="button"
+                onClick={() => goTo(page + 1)}
+                className="mt-14 flex w-full items-center justify-center gap-2 rounded-2xl border border-line py-4 font-medium hover:bg-paper-raised"
+              >
+                Next page <Icon name="next" size={18} />
+              </button>
+            ) : numPages > 0 ? (
+              <p className="mt-14 text-center font-display text-lg text-ink-soft">The end</p>
+            ) : null}
+          </>
+        )}
+      </main>
+
+      {/* Bottom page controls */}
+      <nav
+        className={`fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(1rem,env(safe-area-inset-bottom))] transition-transform duration-200 ${
+          chromeVisible && !selection ? "" : "translate-y-[150%]"
+        }`}
+        aria-label="Page controls"
+      >
+        <div className="flex items-center gap-1 rounded-full border border-line bg-paper-raised/95 p-1 shadow-lg backdrop-blur">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => goTo(page - 1)}
+            disabled={page <= 1}
+            aria-label="Previous page"
+          >
+            <Icon name="prev" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanel("contents")}
+            className="min-w-24 rounded-full px-3 py-2 text-sm font-medium tabular-nums hover:bg-paper"
+          >
+            {numPages ? `${page} / ${numPages}` : "…"}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => goTo(page + 1)}
+            disabled={!numPages || page >= numPages}
+            aria-label="Next page"
+          >
+            <Icon name="next" />
+          </button>
+        </div>
+      </nav>
+
+      {selection && (
+        <SelectionBar
+          selection={selection}
+          onColor={addHighlight}
+          onCopy={() => copy(selection.text)}
+          onRemove={selection.highlight ? () => removeHighlight(selection.highlight!) : undefined}
+          onClose={() => {
+            window.getSelection()?.removeAllRanges();
+            setSelection(null);
+          }}
+        />
+      )}
+
+      {notice && (
+        <div className="fixed inset-x-0 top-20 z-50 flex justify-center px-4" role="status">
+          <span className="rounded-full bg-ink px-4 py-2 text-sm text-paper shadow-lg">{notice}</span>
+        </div>
+      )}
+
+      <Sheet open={panel === "contents"} title="Contents" onClose={() => setPanel(null)}>
+        <ContentsPanel
+          chapters={chapters}
+          page={page}
+          numPages={numPages}
+          onGo={(n) => {
+            setPanel(null);
+            goTo(n);
+          }}
+        />
+      </Sheet>
+      <Sheet open={panel === "settings"} title="Reading settings" onClose={() => setPanel(null)}>
+        <SettingsPanel settings={settings} onChange={updateSettings} />
+      </Sheet>
+      <Sheet open={panel === "highlights"} title="Your highlights" onClose={() => setPanel(null)}>
+        <HighlightsPanel
+          highlights={highlights}
+          onGo={(h) => {
+            setPanel(null);
+            goTo(h.page, h.id);
+          }}
+          onRemove={removeHighlight}
+        />
+      </Sheet>
+    </div>
+  );
+}
+
+// ---- Page text with highlights ----
+function PageText({
+  paragraphs,
+  highlights,
+  onHighlightTap,
+}: {
+  paragraphs: string[];
+  highlights: Highlight[];
+  onHighlightTap: (h: Highlight) => void;
+}) {
+  const starts = paragraphStarts(paragraphs);
+  return (
+    <>
+      {paragraphs.map((text, i) => (
+        <p key={i} className="mb-[1.1em]">
+          {segmentParagraph(text, starts[i], highlights).map((seg) =>
+            seg.highlight ? (
+              <mark
+                key={seg.start}
+                data-s={seg.start}
+                data-hid={seg.highlight.id}
+                className={`hl hl-${seg.highlight.color} text-inherit`}
+                onClick={() => onHighlightTap(seg.highlight!)}
+              >
+                {seg.text}
+              </mark>
+            ) : (
+              <span key={seg.start} data-s={seg.start}>
+                {seg.text}
+              </span>
+            ),
+          )}
+        </p>
+      ))}
+    </>
+  );
+}
+
+// Works out a character position on the page from a point in the selection.
+function offsetAt(node: Node, offset: number, edge: "start" | "end"): number | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const holder = node.parentElement?.closest<HTMLElement>("[data-s]");
+    return holder ? Number(holder.dataset.s) + offset : null;
+  }
+  const el = node as Element;
+  const pieces = (n: Element) => Array.from(n.querySelectorAll<HTMLElement>("[data-s]"));
+  if (edge === "start") {
+    const child = el.childNodes[offset];
+    const first =
+      child instanceof HTMLElement
+        ? (child.matches("[data-s]") ? child : pieces(child)[0])
+        : pieces(el).find((p) => (child ? child.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING : false));
+    return first ? Number(first.dataset.s) : null;
+  }
+  const before = Array.from(el.childNodes).slice(0, offset);
+  for (let i = before.length - 1; i >= 0; i--) {
+    const c = before[i];
+    if (!(c instanceof HTMLElement)) continue;
+    const last = c.matches("[data-s]") ? c : pieces(c).at(-1);
+    if (last) return Number(last.dataset.s) + (last.textContent?.length ?? 0);
+  }
+  return null;
+}
+
+function PageSkeleton() {
+  return (
+    <div className="animate-pulse" aria-label="Loading page">
+      <div className="mb-8 h-3 w-24 rounded bg-line" />
+      {[92, 100, 96, 88, 100, 70, 0, 100, 94, 98, 60].map((w, i) =>
+        w ? <div key={i} className="mb-4 h-4 rounded bg-line" style={{ width: `${w}%` }} /> : <div key={i} className="h-6" />,
+      )}
+    </div>
+  );
+}
