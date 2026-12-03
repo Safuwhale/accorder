@@ -19,10 +19,12 @@ export function SelectionBar({
   onCopy,
   onRemove,
   onClose,
+  onInsight,
 }: {
   selection: PendingSelection;
   onColor: (c: HighlightColor) => void;
   onCopy: () => void;
+  onInsight: (kind: "define" | "factcheck" | "explain") => void;
   onRemove?: () => void;
   onClose: () => void;
 }) {
@@ -40,6 +42,14 @@ export function SelectionBar({
           <button type="button" className="icon-btn -mt-1 -mr-1 h-8 w-8" onClick={onClose} aria-label="Close">
             <Icon name="close" size={18} />
           </button>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {isShort(selection.text) ? (
+            <ActionButton icon="book" label="Meaning" onClick={() => onInsight("define")} />
+          ) : (
+            <ActionButton icon="check" label="Fact-check" onClick={() => onInsight("factcheck")} />
+          )}
+          <ActionButton icon="spark" label="Explain" onClick={() => onInsight("explain")} />
         </div>
         <div className="mt-3 flex items-center gap-2">
           {HIGHLIGHT_COLORS.map((c) => (
@@ -73,5 +83,29 @@ export function SelectionBar({
         </div>
       </div>
     </div>
+  );
+}
+
+// A few words: offer a meaning. A longer passage: offer a fact check.
+export const isShort = (text: string) => text.trim().split(/\s+/).length <= 3;
+
+function ActionButton({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: string;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex items-center justify-center gap-1.5 rounded-xl bg-accent-soft px-2 py-2.5 text-sm font-semibold text-accent hover:opacity-90"
+    >
+      <Icon name={icon} size={16} />
+      {label}
+    </button>
   );
 }
