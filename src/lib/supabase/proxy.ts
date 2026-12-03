@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 // Pages that need a signed-in reader.
-const PROTECTED = ["/library", "/read"];
+const PROTECTED = ["/library", "/read", "/review", "/profile"];
 
 // Keeps the login session fresh on every request and sends signed-out
 // visitors to the login page when they open a protected page.

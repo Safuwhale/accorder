@@ -8,6 +8,9 @@ export const metadata: Metadata = { title: "Reading · Accorder" };
 
 export default async function ReadPage(props: PageProps<"/read/[id]">) {
   const { id } = await props.params;
+  const search = await props.searchParams;
+  // ?page=N opens a particular page (links from the profile and review).
+  const askedPage = Number(Array.isArray(search.page) ? search.page[0] : search.page) || 0;
   const supabase = await createClient();
 
   const { data: book } = await supabase
@@ -35,6 +38,7 @@ export default async function ReadPage(props: PageProps<"/read/[id]">) {
         id: book.id,
         title: book.title,
         last_page: book.last_page,
+        open_page: askedPage > 0 ? askedPage : undefined,
         user_id: book.user_id,
         // Undefined until supabase/004 adds the bookshelf columns.
         shelf: "num_pages" in book ? { num_pages: book.num_pages, cover_path: book.cover_path } : null,

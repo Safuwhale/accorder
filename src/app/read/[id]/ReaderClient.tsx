@@ -30,6 +30,8 @@ type Props = {
     id: string;
     title: string;
     last_page: number;
+    // A page to open instead of where the reader stopped (a link from the profile or review).
+    open_page?: number;
     user_id: string;
     shelf: { num_pages: number | null; cover_path: string | null } | null;
   };
@@ -47,7 +49,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   const [loadError, setLoadError] = useState(false);
   const [numPages, setNumPages] = useState(0);
   const [chapters, setChapters] = useState<Chapter[]>([]);
-  const [page, setPage] = useState(Math.max(1, book.last_page || 1));
+  const [page, setPage] = useState(Math.max(1, book.open_page || book.last_page || 1));
   const [pages, setPages] = useState<Record<number, string[]>>({});
   const [highlights, setHighlights] = useState<Highlight[]>(initialHighlights);
   const [panel, setPanel] = useState<Panel>(null);
@@ -127,8 +129,12 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   }, [page, ensurePage, pageLayout]);
 
   // ---- Remember where the reader stopped ----
+  // Opening a linked page doesn't move the bookmark until the reader turns a page.
+  const linkedPage = useRef(book.open_page);
   useEffect(() => {
     if (!numPages) return;
+    if (linkedPage.current === page) return;
+    linkedPage.current = undefined;
     const t = setTimeout(() => {
       supabase.from("books").update({ last_page: page }).eq("id", book.id).then(() => {});
     }, 800);
