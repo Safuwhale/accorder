@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { Highlight } from "@/lib/highlights";
 import type { ReaderTheme } from "./useReaderSettings";
+import { FocusUnderline } from "./FocusUnderline";
 
 type Rect = { id: string; color: string; left: number; top: number; width: number; height: number };
 
@@ -17,6 +18,7 @@ export function PageView({
   onText,
   onHighlightTap,
   textRef,
+  focus,
 }: {
   doc: PDFDocumentProxy;
   page: number;
@@ -25,6 +27,7 @@ export function PageView({
   onText: (page: number, text: string) => void;
   onHighlightTap: (h: Highlight) => void;
   textRef: React.RefObject<HTMLDivElement | null>;
+  focus?: { start: number; end: number } | null;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -180,6 +183,7 @@ export function PageView({
           ))}
         </div>
         <div ref={textRef} className="textLayer reader-text" />
+        {focus && rendered > 0 && <FocusUnderline root={textRef} start={focus.start} end={focus.end} />}
         {!rendered && <div className="absolute inset-0 animate-pulse bg-paper-raised" aria-label="Loading page" />}
       </div>
     </div>

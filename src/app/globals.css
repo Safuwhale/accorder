@@ -199,3 +199,24 @@ body {
 .textLayer.selecting .endOfContent {
   top: 0;
 }
+
+/* ---------- Bookshelf ---------- */
+.shelf-plank {
+  height: 14px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0 2px, transparent 2px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.05) 0 3px, transparent 3px 11px),
+    linear-gradient(180deg, #b07a48 0%, #8d5a30 55%, #6e4322 100%);
+  box-shadow: 0 8px 12px -6px rgba(60, 35, 15, 0.45);
+}
+.shelf-back {
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, #8d5a30 10%, transparent) 100%);
+}
+.book-spine::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 10%;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.12) 60%, transparent);
+  pointer-events: none;
+}

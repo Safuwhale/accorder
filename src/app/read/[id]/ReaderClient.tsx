@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { createClient } from "@/lib/supabase/client";
+import { renderCover, uploadCover } from "@/lib/cover";
 import { openPdf, readChapters, readPage, type Chapter } from "@/lib/pdf";
 import {
   PARA_SEP,
@@ -21,9 +22,17 @@ import { isShort } from "./SelectionBar";
 import { Icon } from "./Icon";
 import { PageView } from "./PageView";
 import { resolveHighlights } from "@/lib/anchor";
+import { saveItem, type NewSavedItem } from "@/lib/saved";
+import { FocusUnderline } from "./FocusUnderline";
 
 type Props = {
-  book: { id: string; title: string; last_page: number };
+  book: {
+    id: string;
+    title: string;
+    last_page: number;
+    user_id: string;
+    shelf: { num_pages: number | null; cover_path: string | null } | null;
+  };
   url: string;
   initialHighlights: Highlight[];
 };
@@ -77,6 +86,27 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       pdf.close();
     };
   }, [url, book.id]);
+
+  // ---- Keep the bookshelf up to date: last opened, page count, and a cover for older books ----
+  const shelf = book.shelf;
+  useEffect(() => {
+    if (!doc || !shelf) return;
+    let cancelled = false;
+    (async () => {
+      const patch: Record<string, unknown> = { last_opened_at: new Date().toISOString() };
+      if (shelf.num_pages !== doc.numPages) patch.num_pages = doc.numPages;
+      if (!shelf.cover_path) {
+        const blob = await renderCover(doc);
+        if (cancelled) return;
+        const path = blob && (await uploadCover(supabase, book.user_id, book.id, blob));
+        if (path) patch.cover_path = path;
+      }
+      if (!cancelled) await supabase.from("books").update(patch).eq("id", book.id);
+    })().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, shelf, book.id, book.user_id, supabase]);
 
   // ---- Read page text (current page, plus the next one ahead of time) ----
   const ensurePage = useCallback(
@@ -170,7 +200,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       const sel = window.getSelection();
       const root = textRef.current;
       if (!sel || sel.isCollapsed || !sel.rangeCount || !root) {
-        setSelection((s) => (s?.highlight ? s : null));
+        setSelection((s) => (s?.highlight || s?.tapped ? s : null));
         return;
       }
       const range = sel.getRangeAt(0);
@@ -267,11 +297,63 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   }
 
   function sentenceAt(start: number, end: number) {
-    let a = start;
-    let b = end;
-    while (a > 0 && !/[.!?]\s|\n\n/.test(pageText.slice(a - 2, a))) a--;
-    while (b < pageText.length && !/[.!?]/.test(pageText[b - 1] ?? "")) b++;
-    return pageText.slice(a, b).replace(/\s*\n+\s*/g, " ").trim().slice(0, 600);
+    const r = sentenceRange(pageText, start, end);
+    return pageText.slice(r.start, r.end).replace(/\s*\n+\s*/g, " ").trim().slice(0, 600);
+  }
+
+  // ---- Tap a sentence: underline it and offer what can be done with it ----
+  function onTextClick(e: React.MouseEvent) {
+    if (window.getSelection()?.isCollapsed === false) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, [data-hid], [role=dialog], header, nav")) return;
+    const hit = textRef.current ? offsetAtPoint(e.clientX, e.clientY, textRef.current) : null;
+    if (hit == null || !pageText.trim()) {
+      if (selection?.tapped) setSelection(null);
+      return;
+    }
+    const r = sentenceRange(pageText, hit, hit);
+    if (r.end <= r.start) return;
+    if (selection?.tapped && selection.start === r.start && selection.end === r.end) {
+      setSelection(null);
+      return;
+    }
+    setSelection({ ...r, text: pageText.slice(r.start, r.end).replace(/\s*\n+\s*/g, " "), tapped: true });
+  }
+
+  // ---- Notes, saved passages, words and fact checks ----
+  async function save(item: NewSavedItem, done: string) {
+    const res = await saveItem(supabase, { book_id: book.id, page, ...item });
+    flash(res.error ?? done);
+    return !res.error;
+  }
+
+  async function saveSelection() {
+    if (!selection) return;
+    const sel = selection;
+    clearSelection();
+    await save({ kind: "passage", start_offset: sel.start, quote: sel.text }, "Saved to your profile");
+  }
+
+  async function saveNote(note: string) {
+    if (!selection) return false;
+    const sel = selection;
+    const ok = await save({ kind: "note", start_offset: sel.start, quote: sel.text, note }, "Note saved");
+    if (ok) clearSelection();
+    return ok;
+  }
+
+  async function share(text: string) {
+    const quote = `“${text}”\n\n${book.title}, page ${page}`;
+    clearSelection();
+    try {
+      await navigator.share({ text: quote });
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") copy(quote);
+    }
+  }
+
+  function clearSelection() {
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
   }
 
   function openInsight(kind: InsightRequest["kind"], sel: { start: number; end: number; text: string }) {
@@ -366,6 +448,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
     <div
       className="reader min-h-dvh bg-paper text-ink"
       data-theme={settings.theme}
+      onClick={onTextClick}
       style={{ colorScheme: settings.theme === "dark" ? "dark" : settings.theme === "auto" ? "light dark" : "light" }}
     >
       {/* Top bar */}
@@ -431,6 +514,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
                 onText={onPageText}
                 onHighlightTap={tapHighlight}
                 textRef={textRef}
+                focus={selection?.tapped ? selection : null}
               />
             ) : !paragraphs || paragraphs.length === 0 ? (
               <div>
@@ -441,16 +525,15 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
                 <PageImage doc={doc} page={page} />
               </div>
             ) : (
-              <div
-                ref={textRef}
-                className={`reader-text ${settings.font === "serif" ? "font-reading" : "font-sans"}`}
-                style={{ fontSize, lineHeight: 1.75 }}
-              >
-                <PageText
-                  paragraphs={paragraphs}
-                  highlights={pageHighlights}
-                  onHighlightTap={tapHighlight}
-                />
+              <div className="relative">
+                <div
+                  ref={textRef}
+                  className={`reader-text ${settings.font === "serif" ? "font-reading" : "font-sans"}`}
+                  style={{ fontSize, lineHeight: 1.75 }}
+                >
+                  <PageText paragraphs={paragraphs} highlights={pageHighlights} onHighlightTap={tapHighlight} />
+                </div>
+                {selection?.tapped && <FocusUnderline root={textRef} start={selection.start} end={selection.end} />}
               </div>
             )}
 
@@ -510,16 +593,27 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
           selection={selection}
           onColor={addHighlight}
           onCopy={() => copy(selection.text)}
+          onShare={typeof navigator !== "undefined" && "share" in navigator ? () => share(selection.text) : undefined}
+          onSave={saveSelection}
+          onNote={saveNote}
           onRemove={selection.highlight ? () => removeHighlight(selection.highlight!) : undefined}
           onInsight={(kind) => openInsight(kind, selection)}
-          onClose={() => {
-            window.getSelection()?.removeAllRanges();
-            setSelection(null);
-          }}
+          onClose={clearSelection}
         />
       )}
 
-      <InsightSheet request={insight} bookTitle={book.title} onClose={() => setInsight(null)} />
+      <InsightSheet
+        request={insight}
+        bookTitle={book.title}
+        onClose={() => setInsight(null)}
+        onSave={(req, data) =>
+          req.kind === "define"
+            ? save({ kind: "word", quote: req.word, note: req.sentence, data }, "Word saved")
+            : req.kind === "factcheck"
+              ? save({ kind: "fact", quote: req.text, data }, "Fact check saved")
+              : save({ kind: "passage", quote: req.text, data }, "Saved to your profile")
+        }
+      />
 
       {notice && (
         <div className="fixed inset-x-0 top-20 z-50 flex justify-center px-4" role="status">
@@ -577,7 +671,10 @@ function PageText({
                 data-s={seg.start}
                 data-hid={seg.highlight.id}
                 className={`hl hl-${seg.highlight.color} text-inherit`}
-                onClick={() => onHighlightTap(seg.highlight!)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onHighlightTap(seg.highlight!);
+                }}
               >
                 {seg.text}
               </mark>
@@ -619,8 +716,31 @@ function offsetAt(node: Node, offset: number, edge: "start" | "end"): number | n
   return null;
 }
 
-// Finds the word under a tap, as a character range on the page.
-function wordAtPoint(x: number, y: number): { start: number; end: number; text: string } | null {
+// Finds the sentence around a position in the page's text.
+function sentenceRange(text: string, start: number, end: number) {
+  const LIMIT = 500;
+  let a = start;
+  let b = end;
+  // Back to just after the previous sentence's end (or a paragraph break).
+  while (a > 0 && start - a < LIMIT) {
+    const before = text.slice(Math.max(0, a - 3), a);
+    if (/[.!?]["'”’)\]]*\s$/.test(before) || /\n\n$/.test(before)) break;
+    a--;
+  }
+  // Forward to the end of this sentence, closing quotes included.
+  while (b < text.length && b - end < LIMIT) {
+    if (b > start && /[.!?]/.test(text[b - 1] ?? "") && (b >= text.length || /\s/.test(text[b]))) break;
+    if (text.slice(b, b + 2) === "\n\n") break;
+    b++;
+  }
+  while (b < text.length && /["'”’)\]]/.test(text[b])) b++;
+  while (a < b && /\s/.test(text[a])) a++;
+  while (b > a && /\s/.test(text[b - 1])) b--;
+  return { start: a, end: b };
+}
+
+// The text node and offset under a point on screen.
+function caretAt(x: number, y: number): { node: Node; offset: number } | null {
   type CaretDoc = Document & {
     caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
@@ -636,6 +756,28 @@ function wordAtPoint(x: number, y: number): { start: number; end: number; text: 
     if (r) ({ startContainer: node, startOffset: offset } = r);
   }
   if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+  return { node, offset };
+}
+
+// The character position on the page under a point, if it's on the page's text.
+function offsetAtPoint(x: number, y: number, root: HTMLElement): number | null {
+  const caret = caretAt(x, y);
+  const holder = caret?.node.parentElement?.closest<HTMLElement>("[data-s]");
+  if (!caret || !holder || !root.contains(holder)) return null;
+  // Taps past the end of a line land on its last character: only count taps on the text itself.
+  const range = document.createRange();
+  range.selectNodeContents(caret.node);
+  const onText = Array.from(range.getClientRects()).some(
+    (r) => x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4,
+  );
+  return onText ? Number(holder.dataset.s) + Math.min(caret.offset, (caret.node.textContent?.length ?? 1) - 1) : null;
+}
+
+// Finds the word under a tap, as a character range on the page.
+function wordAtPoint(x: number, y: number): { start: number; end: number; text: string } | null {
+  const caret = caretAt(x, y);
+  if (!caret) return null;
+  const { node, offset } = caret;
   const holder = node.parentElement?.closest<HTMLElement>("[data-s]");
   const text = node.textContent ?? "";
   if (!holder) return null;

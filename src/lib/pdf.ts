@@ -54,6 +54,13 @@ export function openPdf(url: string, cacheKey: string, onProgress?: (fraction: n
   };
 }
 
+// Opens a PDF that is already in memory (used right after picking a file).
+export async function openPdfData(data: Uint8Array) {
+  const pdfjs = await loadPdfjs();
+  const task = pdfjs.getDocument({ data });
+  return { doc: await task.promise, close: () => task.destroy() };
+}
+
 // Reads one page and returns its text as paragraphs.
 export async function readPage(doc: PDFDocumentProxy, pageNumber: number): Promise<string[]> {
   const page = await doc.getPage(pageNumber);
