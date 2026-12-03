@@ -31,8 +31,9 @@ export function UploadButton({ userId, variant = "solid" }: { userId: string; va
       .from("books")
       .upload(path, file, { contentType: "application/pdf" });
     if (uploadError) {
+      console.error("Accorder upload failed:", uploadError);
       setStatus(null);
-      setError("Upload failed. Please check your connection and try again.");
+      setError(explainUploadError(uploadError.message));
       return;
     }
 
@@ -42,9 +43,10 @@ export function UploadButton({ userId, variant = "solid" }: { userId: string; va
       size_bytes: file.size,
     });
     if (insertError) {
+      console.error("Accorder save failed:", insertError);
       await supabase.storage.from("books").remove([path]);
       setStatus(null);
-      setError("Couldn't add the book to your library. Please try again.");
+      setError(`Couldn't add the book to your library (${insertError.message}).`);
       return;
     }
 
@@ -84,4 +86,18 @@ export function UploadButton({ userId, variant = "solid" }: { userId: string; va
       </p>
     </div>
   );
+}
+
+// Turns Supabase's error into something a reader can act on, keeping the original text.
+function explainUploadError(message: string) {
+  const m = message.toLowerCase();
+  if (m.includes("bucket not found"))
+    return "Upload failed: the \"books\" storage bucket doesn't exist yet. Run supabase/001_schema.sql in Supabase.";
+  if (m.includes("row-level security") || m.includes("unauthorized") || m.includes("policy"))
+    return "Upload failed: storage permissions aren't set up. Run supabase/001_schema.sql in Supabase.";
+  if (m.includes("exceeded") || m.includes("too large") || m.includes("size"))
+    return "Upload failed: that file is too large for your storage settings.";
+  if (m.includes("mime") || m.includes("type"))
+    return "Upload failed: storage only accepts PDF files.";
+  return `Upload failed: ${message}`;
 }
