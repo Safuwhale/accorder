@@ -55,3 +55,88 @@ body {
   background: linear-gradient(transparent 55%, var(--highlight) 55%);
   padding: 0 0.1em;
 }
+
+/* ---------- Reader themes ---------- */
+.reader {
+  --hl-yellow: #f8e08e;
+  --hl-green: #bfe3c0;
+  --hl-blue: #bcd8f2;
+  --hl-pink: #f4c2d4;
+}
+.reader[data-theme="light"] {
+  --paper: #ffffff;
+  --paper-raised: #f7f5f2;
+  --ink: #1f1a17;
+  --ink-soft: #6b625a;
+  --line: #ebe6df;
+  --accent: #1e4d45;
+  --accent-ink: #ffffff;
+  --accent-soft: #e3eeeb;
+}
+.reader[data-theme="sepia"] {
+  --paper: #f4ecd8;
+  --paper-raised: #ebe1c8;
+  --ink: #3b2f22;
+  --ink-soft: #7a6a55;
+  --line: #ddd0b3;
+  --accent: #7a4a1e;
+  --accent-ink: #fff8ec;
+  --accent-soft: #e8dbbd;
+  --hl-yellow: #f0d77a;
+  --hl-green: #c7d9a6;
+  --hl-blue: #b9cfe0;
+  --hl-pink: #eec0c6;
+}
+.reader[data-theme="dark"] {
+  --paper: #121110;
+  --paper-raised: #1d1b19;
+  --ink: #e6e1d9;
+  --ink-soft: #9c958b;
+  --line: #2c2926;
+  --accent: #7cc0b2;
+  --accent-ink: #10201d;
+  --accent-soft: #1c2c29;
+  --hl-yellow: #6b5a1c;
+  --hl-green: #2f5236;
+  --hl-blue: #24425f;
+  --hl-pink: #5e2c40;
+}
+@media (prefers-color-scheme: dark) {
+  .reader[data-theme="auto"] {
+    --hl-yellow: #6b5a1c;
+    --hl-green: #2f5236;
+    --hl-blue: #24425f;
+    --hl-pink: #5e2c40;
+  }
+}
+
+.reader-text ::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.hl {
+  border-radius: 2px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.hl-yellow { background: var(--hl-yellow); }
+.hl-green { background: var(--hl-green); }
+.hl-blue { background: var(--hl-blue); }
+.hl-pink { background: var(--hl-pink); }
+.hl-flash { animation: hl-flash 1.2s ease-out; }
+@keyframes hl-flash {
+  0%, 40% { outline: 2px solid var(--accent); outline-offset: 2px; }
+  100% { outline: 2px solid transparent; outline-offset: 2px; }
+}
+
+@utility icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 9999px;
+  color: var(--ink);
+  &:hover:not(:disabled) { background: var(--paper-raised); }
+  &:disabled { opacity: 0.35; }
+}

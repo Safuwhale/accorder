@@ -3,9 +3,12 @@
 Read your PDFs in a calm reader, and look up word meanings, fact-check sentences
 and get context without leaving the page.
 
-**Built so far (step 1):** sign up and log in, upload PDFs, and keep them in your
-own library on any device. The reading view, word meanings, fact checks and
-context come in the next steps.
+**Built so far:**
+- Step 1: sign up and log in, upload PDFs, and keep them in your own library on any device.
+- Step 2: a focused reader with chapters, page navigation, text size, fonts, light, sepia
+  and dark themes, saved reading position, and colour highlights.
+
+Word meanings, fact checks and context come next.
 
 ## Put it online (about 15 minutes, all free)
 
@@ -18,8 +21,10 @@ book storage) and **Vercel** (hosting).
    Name it `accorder`, choose any database password (save it somewhere),
    pick the region closest to you, and click **Create new project**.
 2. When it's ready, open **SQL Editor** in the left menu, click **New query**,
-   paste in everything from [`supabase/schema.sql`](supabase/schema.sql), and click **Run**.
-   You should see "Success".
+   paste in everything from [`supabase/001_schema.sql`](supabase/001_schema.sql), and click **Run**.
+   You should see "Success". Then do the same with every other numbered file in the
+   [`supabase`](supabase) folder, in order (`002_highlights.sql`, and so on).
+   When an update adds a new numbered file, run just that one.
 3. Open **Project Settings → API Keys** and copy the **Publishable key**.
    Then open **Project Settings → Data API** and copy the **Project URL**.
 

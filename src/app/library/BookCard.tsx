@@ -27,7 +27,7 @@ export function BookCard({ book }: { book: Book }) {
         </div>
         <p className="mt-2 line-clamp-1 text-sm font-medium">{book.title}</p>
         <p className="text-xs text-ink-soft">
-          {added}
+          {book.last_page > 1 ? `Page ${book.last_page}` : added}
           {book.size_bytes ? ` · ${formatSize(book.size_bytes)}` : ""}
         </p>
       </Link>
