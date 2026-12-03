@@ -12,6 +12,10 @@ const PATHS: Record<string, string> = {
   spark: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
   minus: "M5 12h14",
   plus: "M12 5v14M5 12h14",
+  note: "M4 4h16v12H9l-5 4zM8 9h8M8 12h5",
+  bookmark: "M6 3h12v18l-6-4-6 4z",
+  share: "M12 3v12M7 8l5-5 5 5M5 14v6h14v-6",
+  saved: "M6 3h12v18l-6-4-6 4zM9 10l2 2 4-4",
 };
 
 export function Icon({ name, size = 20 }: { name: keyof typeof PATHS | string; size?: number }) {

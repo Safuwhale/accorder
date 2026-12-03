@@ -8,7 +8,7 @@ export type AuthState = { error?: string; message?: string };
 
 function readForm(formData: FormData) {
   return {
-    email: String(formData.get("email") ?? "").trim(),
+    email: String(formData.get("email") ?? "").trim().toLowerCase(),
     password: String(formData.get("password") ?? ""),
   };
 }
@@ -40,7 +40,13 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
     password,
     options: { emailRedirectTo: `${origin}/auth/callback` },
   });
-  if (error) return { error: error.message };
+  const taken = "An account with this email already exists. Log in instead, or reset your password.";
+  if (error) {
+    if (error.code === "user_already_exists" || error.code === "email_exists") return { error: taken };
+    return { error: error.message };
+  }
+  // Supabase hides existing accounts by returning a user with no identities.
+  if (data.user && (data.user.identities?.length ?? 0) === 0) return { error: taken };
 
   // If email confirmation is turned off in Supabase, the reader is signed in now.
   if (data.session) redirect("/library");

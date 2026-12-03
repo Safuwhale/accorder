@@ -4,6 +4,9 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { MAX_PDF_BYTES, titleFromFileName } from "@/lib/books";
+import { openPdfData } from "@/lib/pdf";
+import { putCachedPdf } from "@/lib/pdfCache";
+import { renderCover, uploadCover } from "@/lib/cover";
 
 export function UploadButton({ userId, variant = "solid" }: { userId: string; variant?: "solid" | "large" }) {
   const input = useRef<HTMLInputElement>(null);
@@ -24,7 +27,8 @@ export function UploadButton({ userId, variant = "solid" }: { userId: string; va
 
     setStatus(`Uploading ${file.name}…`);
     const supabase = createClient();
-    const path = `${userId}/${crypto.randomUUID()}.pdf`;
+    const bookId = crypto.randomUUID();
+    const path = `${userId}/${bookId}.pdf`;
 
     // The PDF goes straight from the browser to storage, then we record it.
     const { error: uploadError } = await supabase.storage
@@ -37,11 +41,28 @@ export function UploadButton({ userId, variant = "solid" }: { userId: string; va
       return;
     }
 
-    const { error: insertError } = await supabase.from("books").insert({
-      title: titleFromFileName(file.name),
-      file_path: path,
-      size_bytes: file.size,
-    });
+    // Read the PDF here too: count its pages, draw its cover, and keep a copy on this device.
+    setStatus("Preparing the cover…");
+    let numPages: number | null = null;
+    let coverPath: string | null = null;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      putCachedPdf(bookId, bytes.slice());
+      const { doc, close } = await openPdfData(bytes);
+      numPages = doc.numPages;
+      const cover = await renderCover(doc);
+      if (cover) coverPath = await uploadCover(supabase, userId, bookId, cover);
+      close();
+    } catch (err) {
+      console.error("Accorder cover failed:", err);
+    }
+
+    const base = { id: bookId, title: titleFromFileName(file.name), file_path: path, size_bytes: file.size };
+    let { error: insertError } = await supabase
+      .from("books")
+      .insert({ ...base, num_pages: numPages, cover_path: coverPath, last_opened_at: new Date().toISOString() });
+    // Before supabase/004 is run, the shelf columns don't exist yet: save without them.
+    if (insertError?.message.includes("column")) ({ error: insertError } = await supabase.from("books").insert(base));
     if (insertError) {
       console.error("Accorder save failed:", insertError);
       await supabase.storage.from("books").remove([path]);

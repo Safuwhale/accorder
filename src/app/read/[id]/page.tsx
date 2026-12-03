@@ -12,7 +12,7 @@ export default async function ReadPage(props: PageProps<"/read/[id]">) {
 
   const { data: book } = await supabase
     .from("books")
-    .select("id, title, file_path, last_page")
+    .select("*")
     .eq("id", id)
     .maybeSingle();
   if (!book) notFound();
@@ -31,7 +31,14 @@ export default async function ReadPage(props: PageProps<"/read/[id]">) {
 
   return (
     <ReaderClient
-      book={{ id: book.id, title: book.title, last_page: book.last_page }}
+      book={{
+        id: book.id,
+        title: book.title,
+        last_page: book.last_page,
+        user_id: book.user_id,
+        // Undefined until supabase/004 adds the bookshelf columns.
+        shelf: "num_pages" in book ? { num_pages: book.num_pages, cover_path: book.cover_path } : null,
+      }}
       url={signed.signedUrl}
       initialHighlights={(highlights ?? []) as Highlight[]}
     />

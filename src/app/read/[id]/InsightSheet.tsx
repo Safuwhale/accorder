@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Definition, Explanation, FactCheck } from "@/lib/insights";
 import { Sheet } from "./Panels";
+import { Icon } from "./Icon";
 
 export type InsightRequest =
   | { kind: "define"; word: string; sentence: string }
@@ -24,11 +25,15 @@ export function InsightSheet({
   request,
   bookTitle,
   onClose,
+  onSave,
 }: {
   request: InsightRequest | null;
   bookTitle: string;
   onClose: () => void;
+  onSave?: (request: InsightRequest, data: Definition | FactCheck | Explanation) => Promise<boolean>;
 }) {
+  // Which answers were saved this visit, so the button shows "Saved".
+  const [saved, setSaved] = useState<Record<string, "saving" | "saved">>({});
   const key = request ? JSON.stringify(request) : "";
   // Answers and errors, by request. No entry yet means it's still loading.
   const [results, setResults] = useState<Record<string, Result>>({});
@@ -91,6 +96,34 @@ export function InsightSheet({
       {result.status === "done" && request.kind === "define" && <DefinitionView d={result.data as Definition} />}
       {result.status === "done" && request.kind === "factcheck" && <FactCheckView f={result.data as FactCheck} />}
       {result.status === "done" && request.kind === "explain" && <ExplanationView e={result.data as Explanation} />}
+      {result.status === "done" && onSave && (
+        <button
+          type="button"
+          disabled={Boolean(saved[key])}
+          onClick={async () => {
+            setSaved((s) => ({ ...s, [key]: "saving" }));
+            const ok = await onSave(request, result.data);
+            setSaved((s) => {
+              const next = { ...s };
+              if (ok) next[key] = "saved";
+              else delete next[key];
+              return next;
+            });
+          }}
+          className="mt-1 mb-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-accent px-5 py-3 font-medium text-accent-ink disabled:opacity-60"
+        >
+          <Icon name={saved[key] === "saved" ? "saved" : "bookmark"} size={18} />
+          {saved[key] === "saved"
+            ? "Saved to your profile"
+            : saved[key] === "saving"
+              ? "Saving…"
+              : request.kind === "define"
+                ? "Save this word"
+                : request.kind === "factcheck"
+                  ? "Save this fact check"
+                  : "Save this explanation"}
+        </button>
+      )}
     </Sheet>
   );
 }
