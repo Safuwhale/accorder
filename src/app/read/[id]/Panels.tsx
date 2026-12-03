@@ -137,10 +137,36 @@ export function SettingsPanel({
   settings: ReaderSettings;
   onChange: (patch: Partial<ReaderSettings>) => void;
 }) {
+  const reflow = settings.layout === "reflow";
   return (
     <div className="flex flex-col gap-6 pb-2">
       <section>
-        <h3 className="mb-2 text-sm font-medium text-ink-soft">Text size</h3>
+        <h3 className="mb-2 text-sm font-medium text-ink-soft">Layout</h3>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              ["page", "Original page", "Exactly like the PDF"],
+              ["reflow", "Reading mode", "Text only, easy to resize"],
+            ] as const
+          ).map(([id, label, hint]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onChange({ layout: id })}
+              aria-pressed={settings.layout === id}
+              className={`rounded-xl border-2 px-3 py-2.5 text-left ${settings.layout === id ? "border-accent" : "border-line"}`}
+            >
+              <span className="block font-medium">{label}</span>
+              <span className="block text-xs text-ink-soft">{hint}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className={reflow ? "" : "pointer-events-none opacity-40"} inert={!reflow}>
+        <h3 className="mb-2 text-sm font-medium text-ink-soft">
+          Text size{!reflow && " (reading mode only)"}
+        </h3>
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -171,8 +197,8 @@ export function SettingsPanel({
         </div>
       </section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium text-ink-soft">Font</h3>
+      <section className={reflow ? "" : "pointer-events-none opacity-40"} inert={!reflow}>
+        <h3 className="mb-2 text-sm font-medium text-ink-soft">Font{!reflow && " (reading mode only)"}</h3>
         <div className="grid grid-cols-2 gap-2">
           {(["serif", "sans"] as const).map((f) => (
             <button

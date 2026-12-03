@@ -5,11 +5,14 @@ import { useEffect, useState } from "react";
 export type ReaderTheme = "auto" | "light" | "sepia" | "dark";
 export type ReaderFont = "serif" | "sans";
 
-export type ReaderSettings = { size: number; font: ReaderFont; theme: ReaderTheme };
+export type ReaderLayout = "page" | "reflow";
+
+export type ReaderSettings = { size: number; font: ReaderFont; theme: ReaderTheme; layout: ReaderLayout };
 
 export const TEXT_SIZES = [16, 18, 20, 22, 25, 28];
-const DEFAULTS: ReaderSettings = { size: 2, font: "serif", theme: "auto" };
-const KEY = "accorder-reader-settings";
+// "page" shows each page exactly like the PDF; "reflow" shows its text as an easy-reading column.
+const DEFAULTS: ReaderSettings = { size: 2, font: "serif", theme: "auto", layout: "page" };
+const KEY = "accorder-reader-settings-v2";
 
 // Reading preferences are remembered on this device.
 export function useReaderSettings() {

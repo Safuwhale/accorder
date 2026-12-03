@@ -19,6 +19,8 @@ import { PageImage } from "./PageImage";
 import { InsightSheet, type InsightRequest } from "./InsightSheet";
 import { isShort } from "./SelectionBar";
 import { Icon } from "./Icon";
+import { PageView } from "./PageView";
+import { resolveHighlights } from "@/lib/anchor";
 
 type Props = {
   book: { id: string; title: string; last_page: number };
@@ -45,6 +47,14 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   const [flashId, setFlashId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [insight, setInsight] = useState<InsightRequest | null>(null);
+  const [loadProgress, setLoadProgress] = useState(0);
+  // Text of each page in "original page" layout, as laid out by the PDF text layer.
+  const [pageModeText, setPageModeText] = useState<Record<number, string>>({});
+  const onPageText = useCallback(
+    (n: number, text: string) => setPageModeText((prev) => (prev[n] === text ? prev : { ...prev, [n]: text })),
+    [],
+  );
+  const pageLayout = settings.layout === "page";
 
   const textRef = useRef<HTMLDivElement>(null);
   const loading = useRef(new Set<number>());
@@ -52,7 +62,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   // ---- Open the PDF ----
   useEffect(() => {
     let cancelled = false;
-    const pdf = openPdf(url);
+    const pdf = openPdf(url, book.id, setLoadProgress);
     pdf.doc
       .then(async (d) => {
         if (cancelled) return;
@@ -66,7 +76,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       cancelled = true;
       pdf.close();
     };
-  }, [url]);
+  }, [url, book.id]);
 
   // ---- Read page text (current page, plus the next one ahead of time) ----
   const ensurePage = useCallback(
@@ -81,9 +91,10 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   );
 
   useEffect(() => {
+    if (pageLayout) return;
     ensurePage(page);
     ensurePage(page + 1);
-  }, [page, ensurePage]);
+  }, [page, ensurePage, pageLayout]);
 
   // ---- Remember where the reader stopped ----
   useEffect(() => {
@@ -93,6 +104,10 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
     }, 800);
     return () => clearTimeout(t);
   }, [page, numPages, book.id, supabase]);
+
+  const paragraphs = pages[page];
+  const reflowText = useMemo(() => (paragraphs ?? []).join(PARA_SEP), [paragraphs]);
+  const pageText = pageLayout ? (pageModeText[page] ?? "") : reflowText;
 
   const goTo = useCallback(
     (n: number, scrollTo?: string) => {
@@ -109,7 +124,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
 
   // Scroll to a highlight picked from the list, once its page is on screen.
   useEffect(() => {
-    if (!flashId || !pages[page]) return;
+    if (!flashId || !pageText) return;
     const el = document.querySelector(`[data-hid="${flashId}"]`);
     if (!el) return;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -119,7 +134,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       setFlashId(null);
     }, 1300);
     return () => clearTimeout(t);
-  }, [flashId, pages, page]);
+  }, [flashId, pageText, page]);
 
   // ---- Keyboard: left and right arrows turn pages ----
   useEffect(() => {
@@ -148,8 +163,6 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   }, []);
 
   // ---- Text selection → highlight bar ----
-  const paragraphs = pages[page];
-  const pageText = useMemo(() => (paragraphs ?? []).join(PARA_SEP), [paragraphs]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -175,7 +188,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       const inWord = (c: string | undefined) => !!c && /[\p{L}\p{N}'’]/u.test(c);
       while (a > 0 && inWord(pageText[a - 1]) && inWord(pageText[a])) a--;
       while (b < pageText.length && inWord(pageText[b - 1]) && inWord(pageText[b])) b++;
-      setSelection({ start: a, end: b, text: pageText.slice(a, b).replace(/\n\n/g, " ") });
+      setSelection({ start: a, end: b, text: pageText.slice(a, b).replace(/\s*\n+\s*/g, " ") });
     }
     function onChange() {
       clearTimeout(timer);
@@ -250,7 +263,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
 
   // ---- Meanings, fact checks and context ----
   function around(start: number, end: number, reach: number) {
-    return pageText.slice(Math.max(0, start - reach), Math.min(pageText.length, end + reach)).replace(/\n\n/g, " ");
+    return pageText.slice(Math.max(0, start - reach), Math.min(pageText.length, end + reach)).replace(/\s*\n+\s*/g, " ");
   }
 
   function sentenceAt(start: number, end: number) {
@@ -258,7 +271,7 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
     let b = end;
     while (a > 0 && !/[.!?]\s|\n\n/.test(pageText.slice(a - 2, a))) a--;
     while (b < pageText.length && !/[.!?]/.test(pageText[b - 1] ?? "")) b++;
-    return pageText.slice(a, b).replace(/\n\n/g, " ").trim().slice(0, 600);
+    return pageText.slice(a, b).replace(/\s*\n+\s*/g, " ").trim().slice(0, 600);
   }
 
   function openInsight(kind: InsightRequest["kind"], sel: { start: number; end: number; text: string }) {
@@ -268,13 +281,60 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
     else setInsight({ kind, text: sel.text, surrounding: around(sel.start, sel.end, 700) });
   }
 
-  // Tapping a single word (without selecting) shows its meaning.
-  function onTextClick(e: React.MouseEvent) {
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) return;
-    if ((e.target as HTMLElement).closest("mark")) return;
-    const hit = wordAtPoint(e.clientX, e.clientY);
-    if (hit) openInsight("define", hit);
+  // ---- Touch: press and hold a word for its meaning, swipe to turn pages ----
+  const touch = useRef<{ x: number; y: number; t: number; timer?: ReturnType<typeof setTimeout>; held?: boolean } | null>(
+    null,
+  );
+
+  function onTouchStart(e: React.TouchEvent) {
+    if (e.touches.length !== 1) {
+      touch.current = null;
+      return;
+    }
+    const { clientX: x, clientY: y } = e.touches[0];
+    const state: NonNullable<typeof touch.current> = { x, y, t: Date.now() };
+    state.timer = setTimeout(() => {
+      const hit = wordAtPoint(x, y);
+      if (!hit) return;
+      state.held = true;
+      navigator.vibrate?.(10);
+      openInsight("define", hit);
+    }, 550);
+    touch.current = state;
+  }
+
+  function onTouchMove(e: React.TouchEvent) {
+    const t = touch.current;
+    if (!t) return;
+    const dx = e.touches[0].clientX - t.x;
+    const dy = e.touches[0].clientY - t.y;
+    if (Math.hypot(dx, dy) > 10) clearTimeout(t.timer);
+  }
+
+  function onTouchEnd(e: React.TouchEvent) {
+    const t = touch.current;
+    touch.current = null;
+    if (!t) return;
+    clearTimeout(t.timer);
+    if (t.held) {
+      // Keep the browser from also selecting the word we just looked up.
+      e.preventDefault();
+      setTimeout(() => window.getSelection()?.removeAllRanges(), 50);
+      return;
+    }
+    const end = e.changedTouches[0];
+    const dx = end.clientX - t.x;
+    const dy = end.clientY - t.y;
+    const quick = Date.now() - t.t < 700;
+    const selecting = window.getSelection()?.isCollapsed === false;
+    if (quick && !selecting && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) {
+      goTo(dx < 0 ? page + 1 : page - 1);
+    }
+  }
+
+  function tapHighlight(h: Highlight) {
+    if (window.getSelection()?.isCollapsed !== false)
+      setSelection({ start: h.start_offset, end: h.end_offset, text: h.text, highlight: h });
   }
 
   async function copy(text: string) {
@@ -294,7 +354,10 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
   }
 
   // ---- What to show ----
-  const pageHighlights = highlights.filter((h) => h.page === page);
+  const pageHighlights = useMemo(
+    () => resolveHighlights(highlights.filter((h) => h.page === page), pageText),
+    [highlights, page, pageText],
+  );
   const currentChapter = [...chapters].reverse().find((c) => c.page <= page);
   const fontSize = TEXT_SIZES[settings.size] ?? 20;
   const progress = numPages ? (page / numPages) * 100 : 0;
@@ -341,20 +404,35 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
       </header>
 
       {/* The page */}
-      <main className="mx-auto max-w-[40rem] px-5 pt-24 pb-40 sm:px-8">
+      <main
+        className={`mx-auto pt-20 pb-40 ${pageLayout ? "max-w-[56rem] px-2 sm:px-6" : "max-w-[40rem] px-5 pt-24 sm:px-8"}`}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+      >
         {loadError ? (
           <p className="mt-16 text-center text-ink-soft">
             This book couldn&apos;t be opened. Please go back and try again.
           </p>
-        ) : !paragraphs ? (
-          <PageSkeleton />
+        ) : !doc || (!pageLayout && !paragraphs) ? (
+          <PageSkeleton progress={loadProgress} />
         ) : (
           <>
-            <p className="mb-6 text-xs font-semibold tracking-[0.18em] text-ink-soft uppercase">
+            <p className={`text-xs font-semibold tracking-[0.18em] text-ink-soft uppercase ${pageLayout ? "mb-3 px-2" : "mb-6"}`}>
               Page {page}
               {currentChapter && currentChapter.page === page ? ` · ${currentChapter.title}` : ""}
             </p>
-            {paragraphs.length === 0 && doc ? (
+            {pageLayout ? (
+              <PageView
+                doc={doc}
+                page={page}
+                theme={settings.theme}
+                highlights={pageHighlights}
+                onText={onPageText}
+                onHighlightTap={tapHighlight}
+                textRef={textRef}
+              />
+            ) : !paragraphs || paragraphs.length === 0 ? (
               <div>
                 <p className="mb-4 text-sm text-ink-soft">
                   This page has no text to select. It may be a picture or a scanned page, so it&apos;s shown as
@@ -365,17 +443,13 @@ export function ReaderClient({ book, url, initialHighlights }: Props) {
             ) : (
               <div
                 ref={textRef}
-                onClick={onTextClick}
                 className={`reader-text ${settings.font === "serif" ? "font-reading" : "font-sans"}`}
                 style={{ fontSize, lineHeight: 1.75 }}
               >
                 <PageText
                   paragraphs={paragraphs}
                   highlights={pageHighlights}
-                  onHighlightTap={(h) => {
-                    if (window.getSelection()?.isCollapsed !== false)
-                      setSelection({ start: h.start_offset, end: h.end_offset, text: h.text, highlight: h });
-                  }}
+                  onHighlightTap={tapHighlight}
                 />
               </div>
             )}
@@ -580,9 +654,12 @@ function wordAtPoint(x: number, y: number): { start: number; end: number; text: 
   return { start: base + a, end: base + b, text: word };
 }
 
-function PageSkeleton() {
+function PageSkeleton({ progress = 0 }: { progress?: number }) {
   return (
     <div className="animate-pulse" aria-label="Loading page">
+      {progress > 0 && progress < 1 && (
+        <p className="mb-4 text-sm text-ink-soft tabular-nums">Opening book… {Math.round(progress * 100)}%</p>
+      )}
       <div className="mb-8 h-3 w-24 rounded bg-line" />
       {[92, 100, 96, 88, 100, 70, 0, 100, 94, 98, 60].map((w, i) =>
         w ? <div key={i} className="mb-4 h-4 rounded bg-line" style={{ width: `${w}%` }} /> : <div key={i} className="h-6" />,

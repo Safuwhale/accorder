@@ -2,6 +2,7 @@
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { toParagraphs, type RawItem } from "./pdfText";
+import { getCachedPdf, putCachedPdf } from "./pdfCache";
 
 export type Chapter = { title: string; page: number; depth: number };
 
@@ -17,16 +18,33 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
-// Starts loading a PDF. Call close() when done to free memory.
-export function openPdf(url: string) {
+// Starts loading a PDF. Uses this device's saved copy when there is one, otherwise
+// downloads it (only the parts needed first) and saves a copy for next time.
+// Call close() when done to free memory.
+export function openPdf(url: string, cacheKey: string, onProgress?: (fraction: number) => void) {
   let task: { destroy: () => Promise<void> } | null = null;
   let closed = false;
-  const doc = loadPdfjs().then((pdfjs) => {
-    const loading = pdfjs.getDocument({ url });
+  const doc = (async () => {
+    const [pdfjs, cached] = await Promise.all([loadPdfjs(), getCachedPdf(cacheKey)]);
+    if (cached) {
+      const loading = pdfjs.getDocument({ data: cached });
+      task = loading;
+      if (closed) loading.destroy();
+      return loading.promise;
+    }
+    const loading = pdfjs.getDocument({ url, rangeChunkSize: 256 * 1024 });
     task = loading;
     if (closed) loading.destroy();
-    return loading.promise;
-  });
+    loading.onProgress = ({ loaded, total }: { loaded: number; total: number }) => {
+      if (total) onProgress?.(Math.min(1, loaded / total));
+    };
+    const d = await loading.promise;
+    // Save a full copy in the background once the whole file has arrived.
+    d.getData()
+      .then((bytes) => putCachedPdf(cacheKey, bytes))
+      .catch(() => {});
+    return d;
+  })();
   return {
     doc,
     close: () => {
