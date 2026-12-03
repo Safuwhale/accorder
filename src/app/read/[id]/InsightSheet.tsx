@@ -133,7 +133,11 @@ function DefinitionView({ d }: { d: Definition }) {
         </section>
       ))}
       <p className="mt-5 text-xs text-ink-soft">
-        {d.source === "dictionary" ? "From the Free Dictionary." : "Explained by AI, so it may not be perfect."}
+        {d.source === "dictionary"
+          ? "From the Free Dictionary."
+          : d.source === "wiktionary"
+            ? "From Wiktionary."
+            : "Explained by AI, so it may not be perfect."}
       </p>
     </div>
   );

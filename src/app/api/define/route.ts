@@ -3,6 +3,8 @@ import { askGemini, parseJson } from "@/lib/gemini";
 import { clip, errorResponse, requireUser, unauthorized } from "@/lib/apiAuth";
 import type { Definition } from "@/lib/insights";
 
+const WIKTIONARY_BASE = process.env.WIKTIONARY_API_BASE || "https://en.wiktionary.org/api/rest_v1/page/definition";
+
 const DICT_BASE = process.env.DICTIONARY_API_BASE || "https://api.dictionaryapi.dev/api/v2/entries/en";
 
 type DictEntry = {
@@ -23,7 +25,7 @@ export async function POST(request: Request) {
   if (!word) return NextResponse.json({ error: "Pick a word first." }, { status: 400 });
 
   try {
-    const fromDictionary = await lookUp(word);
+    const fromDictionary = (await lookUp(word)) ?? (await lookUpWiktionary(word));
     if (fromDictionary) return NextResponse.json(fromDictionary);
 
     const { text } = await askGemini(
@@ -86,4 +88,57 @@ async function lookUp(word: string): Promise<Definition | null> {
     console.error("[dictionary] lookup failed:", err);
     return null;
   }
+}
+
+type WiktionaryEntry = {
+  partOfSpeech: string;
+  language: string;
+  definitions: { definition: string; examples?: string[] }[];
+};
+
+const stripHtml = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+
+// Second free dictionary: Wiktionary, which also knows many names, places and older words.
+async function lookUpWiktionary(word: string): Promise<Definition | null> {
+  for (const candidate of [...new Set([word, word.toLowerCase()])]) {
+    try {
+      const res = await fetch(`${WIKTIONARY_BASE}/${encodeURIComponent(candidate)}`, {
+        headers: { "user-agent": "Accorder/1.0 (reading app)", accept: "application/json" },
+        signal: AbortSignal.timeout(6000),
+        next: { revalidate: 60 * 60 * 24 * 7 },
+      });
+      if (!res.ok) {
+        if (res.status !== 404) console.error(`[wiktionary] ${res.status} for "${candidate}"`);
+        continue;
+      }
+      const data = (await res.json()) as Record<string, WiktionaryEntry[]>;
+      const meanings = (data.en ?? [])
+        .map((e) => ({
+          partOfSpeech: e.partOfSpeech.toLowerCase(),
+          definitions: e.definitions
+            .map((d) => ({
+              definition: stripHtml(d.definition),
+              example: d.examples?.[0] ? stripHtml(d.examples[0]) : undefined,
+            }))
+            .filter((d) => d.definition)
+            .slice(0, 3),
+        }))
+        .filter((m) => m.definitions.length)
+        .slice(0, 3);
+      if (meanings.length) return { word: candidate, meanings, source: "wiktionary" };
+    } catch (err) {
+      console.error("[wiktionary] lookup failed:", err);
+    }
+  }
+  return null;
 }

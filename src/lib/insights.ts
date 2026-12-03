@@ -5,7 +5,7 @@ export type Definition = {
   phonetic?: string;
   meanings: { partOfSpeech: string; definitions: { definition: string; example?: string }[] }[];
   inContext?: string;
-  source: "dictionary" | "ai";
+  source: "dictionary" | "wiktionary" | "ai";
 };
 
 export type FactCheck = {
